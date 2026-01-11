@@ -1,0 +1,290 @@
+###########################################################
+# Namespace Practice: Step-by-step order of execution
+###########################################################
+
+# 1) Create or generate Namespace manifests
+# Create a namespace (imperative)
+kubectl create namespace dev
+# Dry-run (YAML) without creating (edit before apply)
+kubectl create namespace staging --dry-run=client -o yaml
+# Dry-run and save to file
+kubectl create namespace qa --dry-run=client -o yaml > qa-namespace.yml
+# Apply from file (create or update)
+kubectl apply -f qa-namespace.yml
+# Create and record last-applied annotation (optional)
+kubectl create --save-config -f qa-namespace.yml
+
+# Sample namespace YAML (add labels/annotations early)
+# ---
+# apiVersion: v1
+# kind: Namespace
+# metadata:
+#   name: dev
+#   labels:
+#     env: dev
+#     team: platform
+#   annotations:
+#     owner: you
+# ---
+
+# Naming rules (DNS-1123 label):
+# - Lowercase alphanumeric + '-' only
+# - Must start/end with alphanumeric (e.g., 'dev-team' ok, '-dev' or 'dev-' invalid)
+# - Max length 63 chars
+# Using a filename as a name (e.g., 'namee-space.yml') will fail. The name must be inside metadata.name.
+
+# 2) Set or change the current namespace (kubectl context)
+# Show current context
+kubectl config current-context
+# Set the namespace for the current context (affects subsequent kubectl commands without -n)
+kubectl config set-context --current --namespace=dev
+# Verify what namespace your current context points to
+kubectl config view --minify --output 'jsonpath={..namespace}'
+# Create a new context variant with a namespace (preserves original)
+kubectl config set-context dev-context --cluster=<cluster-name> --user=<user-name> --namespace=dev
+# Switch to a named context
+kubectl config use-context dev-context
+# Override for a single command (preferred when scripting)
+kubectl get pods -n dev
+
+# 3) List and inspect namespaces
+# List all namespaces
+kubectl get namespaces
+kubectl get ns
+# Show labels
+kubectl get ns --show-labels
+# Single namespace (YAML / JSON)
+kubectl get namespace dev -o yaml
+kubectl get namespace dev -o json
+# Describe (events, status, finalizers)
+kubectl describe namespace dev
+# Custom columns (name + status)
+kubectl get ns -o custom-columns=NAME:.metadata.name,STATUS:.status.phase
+# JSONPath: list names only
+kubectl get ns -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'
+# JSONPath: names + status
+kubectl get ns -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.phase}{"\n"}{end}'
+# Count namespaces
+kubectl get ns --no-headers | wc -l
+# Get labels for one namespace
+kubectl get ns dev -o jsonpath='{.metadata.labels}'
+
+# 4) Labeling, annotating, and organizing
+# Add / update a label
+kubectl label namespace dev env=dev --overwrite
+# Multiple labels at once
+kubectl label namespace dev team=platform cost-center=cc123 --overwrite
+# Remove a label
+kubectl label namespace dev cost-center-
+# Add / update an annotation
+kubectl annotate namespace dev owner=you --overwrite
+# List namespaces filtered by label
+kubectl get ns -l env=dev
+# Notes:
+# - Labels on namespaces can drive admission policies, network policies (via selectors), cost reporting.
+# - Use consistent keys: env, team, owner, cost-center, lifecycle (dev|stage|prod).
+
+# 5) Working with namespaced resources
+# List all resource types that are namespaced
+kubectl api-resources --namespaced=true
+# List cluster-scoped resource types
+kubectl api-resources --namespaced=false
+# Get all standard namespaced objects in a namespace
+kubectl get all -n dev
+# All pods across namespaces with a label
+kubectl get pods -A -l app=web
+# All pods across ALL namespaces (no label filter)
+kubectl get pods -A
+# Legacy equivalent flag (same output)
+kubectl get pods --all-namespaces
+# All resources matching label (pods + services + deploy) in a namespace
+kubectl get pods,svc,deploy -n dev -l app=web
+# Export definitions of all deployments in a namespace
+kubectl get deploy -n dev -o yaml > dev-deploys.yaml
+
+# 6) ResourceQuota and LimitRange (governance)
+# Sample ResourceQuota YAML:
+# ---
+# apiVersion: v1
+# kind: ResourceQuota
+# metadata:
+#   name: rq-standard
+#   namespace: dev
+# spec:
+#   hard:
+#     pods: "20"
+#     requests.cpu: "4"
+#     requests.memory: 8Gi
+#     limits.cpu: "8"
+#     limits.memory: 16Gi
+#     persistentvolumeclaims: "10"
+# ---
+# Create quota
+kubectl apply -f resource-quota.yml
+# View quotas
+kubectl get resourcequota -n dev
+kubectl describe resourcequota rq-standard -n dev
+# Sample LimitRange YAML:
+# ---
+# apiVersion: v1
+# kind: LimitRange
+# metadata:
+#   name: lr-defaults
+#   namespace: dev
+# spec:
+#   limits:
+#     - type: Container
+#       default:
+#         cpu: 500m
+#         memory: 512Mi
+#       defaultRequest:
+#         cpu: 100m
+#         memory: 128Mi
+#       max:
+#         cpu: 1
+#         memory: 1Gi
+#       min:
+#         cpu: 50m
+#         memory: 64Mi
+# ---
+kubectl apply -f limit-range.yml
+kubectl get limitrange -n dev
+kubectl describe limitrange lr-defaults -n dev
+
+# 7) RBAC objects in a namespace
+# List Roles and RoleBindings
+kubectl get roles -n dev
+kubectl get rolebindings -n dev
+# Describe a RoleBinding
+kubectl describe rolebinding <name> -n dev
+# ServiceAccounts
+kubectl get sa -n dev
+
+# 8) Troubleshooting
+# Recent events in the namespace
+kubectl get events -n dev --sort-by=.lastTimestamp
+# If a pod command fails with 'namespaces "deev" not found' check for typos
+kubectl get ns
+# Verify active namespace in context (empty means 'default')
+kubectl config view --minify --output 'jsonpath={..namespace}'
+# Pod list with explicit -n vs relying on context
+kubectl get pods -n dev
+kubectl get pods   # (uses current context namespace)
+# Stuck namespace in Terminating (finalizer issue): list finalizers
+kubectl get ns dev -o jsonpath='{.spec.finalizers}'
+# (Advanced) Remove finalizers ONLY if root cause resolved (e.g., CRD instance stuck)
+kubectl patch namespace dev -p '{"metadata":{"finalizers":[]}}' --type=merge
+# Or raw finalize endpoint (last resort)
+# kubectl get ns dev -o json > dev-ns.json
+# (edit file remove finalizers array) then:
+# kubectl replace --raw /api/v1/namespaces/dev/finalize -f dev-ns.json
+# NOTE: Removing finalizers prematurely can orphan resources; use with caution.
+
+# 9) Deletion and cleanup
+# Delete a namespace (removes all namespaced objects under it)
+kubectl delete namespace dev
+# Watch status during deletion
+kubectl get ns dev -w
+# Confirm deletion finished
+kubectl get ns | grep dev
+# Delete multiple namespaces
+kubectl delete ns dev staging qa
+
+# 10) Security & isolation quick checks
+# List NetworkPolicies (if any)
+kubectl get networkpolicy -n dev
+# List PodSecurity admission labels (K8s 1.25+) on namespace
+kubectl get ns dev -o jsonpath='{.metadata.labels}' | grep 'pod-security'
+
+# 11) Built-in docs for reference
+kubectl explain namespace
+kubectl explain resourcequota
+kubectl explain limitrange
+
+# 12) Quick reference (cheat sheet)
+# Create
+kubectl create namespace demo
+# Dry-run YAML
+kubectl create ns demo --dry-run=client -o yaml
+# Apply file
+kubectl apply -f demo-namespace.yml
+# Current context
+kubectl config current-context
+# Set current context namespace
+kubectl config set-context --current --namespace=demo
+# List namespaces
+kubectl get ns --show-labels
+# Describe namespace
+kubectl describe ns demo
+# Get all in namespace
+kubectl get all -n demo
+# Label namespace
+kubectl label ns demo env=demo --overwrite
+# Quotas / limits
+kubectl get resourcequota,limitrange -n demo
+# Events
+kubectl get events -n demo --sort-by=.lastTimestamp
+# Delete namespace
+kubectl delete ns demo
+
+# 13) Cross-namespace Service DNS access example
+# Goal: Demonstrate accessing a Service from same and different namespaces.
+# Steps:
+# 1. Create two namespaces
+kubectl create ns dev
+kubectl create ns app
+# 2. Create a backend Deployment in dev
+kubectl create deployment redis --image=redis:7-alpine -n dev
+# 3. Expose it as a ClusterIP Service named db-service on port 6379
+kubectl expose deployment redis -n dev --name=db-service --port=6379 --target-port=6379
+# 4. (Optional) Verify Service
+kubectl get svc db-service -n dev -o wide
+# 5. Same-namespace access test (shortest DNS: service name only)
+kubectl run test-same -n dev --image=busybox:1.36 --restart=Never --command -- sh -c "nslookup db-service; echo 'PING' | nc -w 2 db-service 6379 || true"
+# NOTE: This finishes quickly and Pod phase becomes Succeeded; you cannot exec into a Completed Pod.
+# To keep it running for inspection (add a sleep):
+kubectl run test-same-live -n dev --image=busybox:1.36 --restart=Never --command -- sh -c "while true; do nslookup db-service >/dev/null 2>&1 || true; sleep 300; done"
+# 6. Cross-namespace access test from app namespace (must qualify with namespace)
+kubectl run test-cross -n app --image=busybox:1.36 --restart=Never --command -- sh -c "for h in db-service.dev db-service.dev.svc db-service.dev.svc.cluster.local; do echo ==== $h ====; nslookup $h; echo 'PING' | nc -w 2 $h 6379 || true; done"
+# 7. Inspect environment variables (only auto-created in same namespace at container start)
+kubectl exec -n dev test-same-live -- env | grep DB_SERVICE
+# 8. (Optional) One-off interactive shell inside dev namespace
+kubectl run shell -n dev --image=busybox:1.36 -it --restart=Never -- sh
+# 9. Cleanup test pods
+kubectl delete pod test-same test-same-live test-cross shell -n dev --ignore-not-found
+kubectl delete pod test-cross -n app --ignore-not-found
+
+# FQDN forms (all equivalent when used from any namespace):
+# db-service.dev                (recommended minimal)
+# db-service.dev.svc            (adds service subdomain)
+# db-service.dev.svc.cluster.local (full cluster FQDN)
+
+# Common issues:
+# - Using just 'db-service' from another namespace fails (NXDOMAIN) unless a local service has same name.
+# - Using Pod IP breaks when Pod is recreated (stick to Service DNS).
+# - targetPort may differ (Service abstracts actual container port); always use the Service port.
+
+# Headless variant (returns Pod IPs directly):
+# ---
+# apiVersion: v1
+# kind: Service
+# metadata:
+#   name: db-service-headless
+#   namespace: dev
+# spec:
+#   clusterIP: None
+#   selector:
+#     app: redis
+#   ports:
+#     - port: 6379
+#       targetPort: 6379
+# ---
+# Apply headless service (optional):
+# kubectl apply -f db-service-headless.yml
+# Then: nslookup db-service-headless.dev returns multiple A records (one per Pod).
+
+# Notes:
+# - Using contexts with explicit namespaces avoids accidental operations in 'default'.
+# - Namespace deletion is asynchronous; objects must finalize before namespace disappears.
+# - 'kubectl get all' excludes some resource kinds (e.g., configmaps, secrets, jobs) – list them explicitly if needed.
+# - For scripts, prefer explicit '-n <ns>' to reduce dependency on user context.

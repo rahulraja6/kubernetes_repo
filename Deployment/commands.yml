@@ -1,0 +1,101 @@
+###########################################################
+# Deployment Practice: Step-by-step order of execution
+###########################################################
+
+# 1) Create or generate Deployment manifests
+# Create a Deployment (imperative)
+kubectl create deployment httpd-frontend --image=httpd:2.4-alpine --replicas=3
+# Generate Deployment YAML without creating (dry-run)
+kubectl create deployment httpd-frontend --image=httpd:2.4-alpine --replicas=3 --dry-run=client -o yaml > dep-def.yml
+# Apply from file
+kubectl apply -f dep-def.yml
+# Add labels after creation (create-deployment doesn’t accept --labels)
+kubectl label deployment/httpd-frontend env=dev tier=frontend --overwrite
+
+# 2) Observe and rollout
+# List Deployments
+kubectl get deploy
+kubectl get deploy -o wide
+kubectl get deploy -A
+# Watch rollout status
+kubectl rollout status deployment/httpd-frontend
+# See rollout history
+kubectl rollout history deployment/httpd-frontend
+# Rollback to previous
+kubectl rollout undo deployment/httpd-frontend
+# Restart Pods managed by the Deployment (touch template)
+kubectl rollout restart deployment/httpd-frontend
+
+# 3) Inspect details
+# Describe Deployment
+kubectl describe deployment httpd-frontend
+# Show desired/current/updated/available
+kubectl get deploy httpd-frontend -o custom-columns=NAME:.metadata.name,DESIRED:.spec.replicas,CURRENT:.status.replicas,UPDATED:.status.updatedReplicas,AVAILABLE:.status.availableReplicas
+# Get image for a specific container
+kubectl get deploy httpd-frontend -o jsonpath='{.spec.template.spec.containers[?(@.name=="httpd")].image}{"\n"}'
+# List ReplicaSets owned by the Deployment
+kubectl get rs -l app=httpd-frontend -o wide
+# List Pods managed by the Deployment (via label)
+kubectl get pods -l app=httpd-frontend -o wide
+
+# 4) Scale and update
+# Scale replicas
+kubectl scale deployment/httpd-frontend --replicas=5
+# Update image
+kubectl set image deployment/httpd-frontend httpd=httpd:2.4.59-alpine
+kubectl rollout status deployment/httpd-frontend
+# Undo if needed
+kubectl rollout undo deployment/httpd-frontend
+# Update environment variables
+kubectl set env deployment/httpd-frontend APP_ENV=prod LOG_LEVEL=info
+# List env
+kubectl set env deployment/httpd-frontend --list
+# Update resources (limits/requests)
+kubectl set resources deployment/httpd-frontend --limits=cpu=250m,memory=256Mi --requests=cpu=100m,memory=128Mi
+# Edit (full spec; strategy, probes, volumes, etc.)
+kubectl edit deployment/httpd-frontend
+# Re-apply from file
+kubectl apply -f dep-def.yml
+
+# 5) Expose (optional Service for access)
+# Create a NodePort service for the Deployment
+kubectl expose deployment/httpd-frontend --type=NodePort --name=httpd-svc --port=80 --target-port=80
+# Show service and endpoints
+kubectl get svc httpd-svc -o wide
+kubectl get endpoints httpd-svc -o wide
+
+# 6) Troubleshooting
+# Events and status
+kubectl get events --sort-by=.lastTimestamp
+kubectl describe deployment/httpd-frontend
+kubectl describe rs -l app=httpd-frontend
+kubectl describe pods -l app=httpd-frontend
+# Logs from Pods
+kubectl logs -l app=httpd-frontend --tail=200
+# Common fixes
+# - ImagePullBackOff: set a valid image, then watch rollout
+kubectl set image deployment/httpd-frontend httpd=httpd:2.4-alpine; kubectl rollout status deployment/httpd-frontend
+# - CrashLoopBackOff: check logs/command/probes; consider startupProbe; adjust resources
+# - Stuck rollout: kubectl rollout status, describe rs/pods to find failing containers
+
+# 7) Cleanup
+kubectl delete deployment httpd-frontend
+kubectl delete svc httpd-svc
+kubectl delete deploy --all
+
+# 8) Built-in docs for reference
+kubectl explain deployment
+kubectl explain deployment.spec.strategy
+kubectl explain deployment.spec.template
+
+# 9) Common flags and outputs (quick reference)
+kubectl get deploy -n kube-system
+kubectl get deploy -A
+kubectl get deploy -o wide
+kubectl get deploy -o yaml
+kubectl get deploy -o custom-columns=NAME:.metadata.name,DESIRED:.spec.replicas,AVAILABLE:.status.availableReplicas
+
+# Notes:
+# - 'kubectl run' no longer creates a Deployment; use 'kubectl create deployment' or apply YAML.
+# - Place kubectl flags before "--"; everything after is container command/args when generating YAML.
+# - In CKAD exam, use standard output redirection (>) to save YAML files.

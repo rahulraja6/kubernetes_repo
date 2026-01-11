@@ -1,0 +1,284 @@
+###########################################################
+# Pods Practice: Step-by-step order of execution
+###########################################################
+
+# 1) Create or generate Pod manifests
+# create a pod imperatively
+kubectl run mypod --image=nginx
+# env + labels together (single command) without creating (useful for editing)
+kubectl run api --image=nginx --env="APP_ENV=prod" --env="LOG_LEVEL=debug" --labels="env=dev,tier=frontend" --restart=Never --dry-run=client -o yaml
+# verify what kind will be generated (modern kubectl: Pod)
+kubectl run nginx --image=nginx:alpine --dry-run=client -o yaml | grep '^kind'
+# generate Pod YAML and save to a file (dry-run)
+kubectl run nginx --image=nginx:alpine --restart=Never --dry-run=client -o yaml > nginx-pod.yml
+# apply (create or update declaratively)
+kubectl apply -f nginx-pod.yml
+# example: redis with label and port, saved to file
+kubectl run redis --image=redis:7-alpine --labels="tier=db" --port=6379 --restart=Never --dry-run=client -o yaml > redis-pod.yml
+# create from YAML (initial creation)
+kubectl create -f redis-pod.yml
+# example: busybox toolbox pod with env and long-running command
+# Important: place all kubectl flags before "--". Everything after "--" is the container command/args.
+kubectl run toolbox --image=busybox --env="APP_ENV=prod" --restart=Never --dry-run=client -o yaml --command -- sh -c "sleep 3600" > toolbox-pod.yml
+# create and record last-applied for future apply (optional)
+kubectl create --save-config -f toolbox-pod.yml
+# Notes:
+# - Include --restart=Never to ensure a Pod manifest (not a Deployment generator).
+# - Edit the generated YAML to add probes, volumes, multiple containers, resources, etc.
+
+# - For shells, prefer 'sh' as many minimal images don’t have bash.
+# - Completed Pods do not restart on 'kubectl apply'; to run again, delete and recreate
+#   (kubectl delete pod <name>; kubectl apply -f <file>) or force replace (kubectl replace --force -f <file>).
+#   For rerunnable tasks, prefer a Job over a bare Pod.
+
+# 2) Observe and wait for readiness
+# list pods in current namespace
+kubectl get pods
+# list pods with details
+kubectl get pods -o wide
+# watch pod status changes live
+kubectl get pods -w
+# wait until a specific pod is Ready
+kubectl wait --for=condition=Ready pod/<pod-name> --timeout=60s
+# list pods in all namespaces
+kubectl get pods --all-namespaces
+# list pods in all namespaces (shorthand)
+kubectl get pods -A
+# kube-system examples
+kubectl get pods -n kube-system
+kubectl get pods -n kube-system -o wide
+
+# 3) Inspect details
+# describe a specific pod
+kubectl describe pod newpods-2gdsb
+# print just the pod IP via JSONPath
+kubectl get pod <pod-name> -o jsonpath='{.status.podIP}'
+# list only pod names
+kubectl get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'
+# list pods with container images (app containers)
+kubectl get pods -o custom-columns=NAME:.metadata.name,IMAGES:.spec.containers[*].image
+# list pods with images including initContainers (JSONPath)
+kubectl get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{range .spec.initContainers[*]}{.image}{" "}{end}{range .spec.containers[*]}{.image}{" "}{end}{"\n"}{end}'
+# print images for a single pod
+kubectl get pod <pod-name> -o jsonpath='{.spec.containers[*].image}'
+# print the container command and args (first container)
+kubectl get pod <pod-name> -o jsonpath='{.spec.containers[0].command} {" "} {.spec.containers[0].args}{"\n"}'
+# custom-columns tips
+# keep it on one line; either remove spaces or quote the whole argument
+kubectl get pods -o custom-columns=NAME:.metadata.name,IMAGES:.spec.containers[*].image
+kubectl get pods -o custom-columns='NAME:.metadata.name, IMAGES:.spec.containers[*].image'
+
+# JSONPath vs custom-columns (when to use which)
+# - custom-columns: Simple tabular output with headers; great for pulling a few direct fields.
+#   No loops/filters/conditionals; each column is one JSON path. Use --no-headers if needed.
+# - jsonpath: Powerful traversal with range/filters/conditionals; raw output (no headers).
+#   You must add separators like {"\t"} or {"\n"} yourself. Use single quotes to avoid shell escaping.
+# Common equivalents and tricks
+# 1) Names only
+kubectl get pods -o custom-columns=NAME:.metadata.name --no-headers
+kubectl get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'
+# 2) Name and image(s)
+kubectl get pods -o custom-columns=NAME:.metadata.name,IMAGES:.spec.containers[*].image
+kubectl get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{range .spec.containers[*]}{.image}{" "}{end}{"\n"}{end}'
+# 3) Include initContainers too
+kubectl get pods -o custom-columns=NAME:.metadata.name,INIT:.spec.initContainers[*].image,IMAGES:.spec.containers[*].image
+kubectl get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{range .spec.initContainers[*]}{.image}{" "}{end}{range .spec.containers[*]}{.image}{" "}{end}{"\n"}{end}'
+# 4) Filter (jsonpath only): pods where first container not Ready
+kubectl get pods -o jsonpath='{range .items[?(@.status.containerStatuses[0].ready==false)]}{.metadata.name}{"\n"}{end}'
+# 5) JSON-friendly output: return a JSON array you can pipe to jq
+kubectl get pods -o jsonpath-as-json='{.items[*].metadata.name}' | jq .
+
+# 4) Interact, logs, and shell
+# get pod logs
+kubectl logs <pod-name>
+# get previous container instance logs (after restart)
+kubectl logs <pod-name> --previous
+# follow logs
+kubectl logs -f <pod-name>
+# logs from last 10 minutes
+kubectl logs <pod-name> --since=10m
+# include timestamps
+kubectl logs <pod-name> --timestamps
+# for multi-container pods: logs for specific container
+kubectl logs <pod-name> -c <container-name>
+# execute a shell in the container
+kubectl exec -it <pod-name> -- /bin/bash
+# multi-container: exec into a specific container (sh fallback)
+kubectl exec -it <pod-name> -c <container-name> -- sh
+# port-forward a local port to the pod
+kubectl port-forward pod/<pod-name> 8080:80
+# copy from pod to local
+kubectl cp <namespace>/<pod-name>:/path/in/pod /local/path
+# copy local file into pod
+kubectl cp /local/file <namespace>/<pod-name>:/path/in/pod
+
+# 5) Labels, annotations, and selectors
+# show labels column
+kubectl get pods --show-labels
+# show specific labels as columns
+kubectl get pods -L env,tier
+# filter pods by label
+kubectl get pods -l app=nginx
+# add a label on a pod
+kubectl label pod <pod-name> env=dev
+# add/update a label on a pod
+kubectl label pod <pod-name> env=dev --overwrite
+# overwrite an existing label value
+kubectl label pod <pod-name> env=prod --overwrite
+# remove a label from a pod
+kubectl label pod <pod-name> env-
+# label multiple pods by selector
+kubectl label pods -l app=nginx tier=frontend --overwrite
+# add multiple labels on a single pod at once
+kubectl label pod <pod-name> env=dev tier=frontend owner=you --overwrite
+# add/update an annotation on a pod
+kubectl annotate pod <pod-name> team=platform --overwrite
+# describe pods matching a label
+kubectl describe pods -l app=nginx
+# Notes:
+# - If a Pod is managed by a controller (Deployment/ReplicaSet/DaemonSet), add labels to the controller's pod template to persist across restarts.
+
+# 6) Field selectors and scheduling views
+# filter by pod phase
+kubectl get pods --field-selector status.phase=Running
+# show pods scheduled on a specific node
+kubectl get pods --field-selector spec.nodeName=<node>
+
+# 7) Update configuration
+# get existing definition to a file, edit, and apply
+kubectl get pod pod1 -o yaml > edit-pod.yml
+# edit a pod directly (limited fields)
+kubectl edit pod pod1
+# replace an existing pod from file (recreate)
+kubectl replace --force -f pod-definition.yml
+# apply changes from file
+kubectl apply -f pod-definition.yml
+# set environment variables on an existing Pod (not persisted if controller recreates)
+kubectl set env pod/<pod-name> APP_ENV=prod LOG_LEVEL=debug
+# set env on a Deployment (preferred; persists to new Pods)
+kubectl set env deployment/<deploy-name> APP_ENV=prod LOG_LEVEL=debug
+# list env on a Deployment
+kubectl set env deployment/<deploy-name> --list
+# verify env vars inside pod
+kubectl exec -it <pod-name> -- env
+# update image without editing YAML
+# get container names in a pod (needed for set image)
+kubectl get pod <pod-name> -o jsonpath='{.spec.containers[*].name}'
+# update image for a standalone Pod (in-place; may restart container)
+kubectl set image pod/<pod-name> <container-name>=<image>:<tag>
+# update image for a Deployment (preferred for managed pods)
+kubectl set image deployment/<deploy-name> <container-name>=<image>:<tag>
+# monitor rollout status and undo if needed
+kubectl rollout status deployment/<deploy-name>
+kubectl rollout undo deployment/<deploy-name>
+# Notes on <tag>:
+# - <tag> is the image version/variant (e.g., 1.25.3, alpine, 7.2). If omitted, most registries use 'latest' (not recommended).
+# - Prefer explicit, immutable references; you can also pin by digest:
+#   kubectl set image deployment/web web=nginx@sha256:<digest>
+# Examples:
+#   kubectl set image deployment/web web=nginx:1.25.3
+#   kubectl set image pod/mypod redis=redis:7-alpine
+# Read the current image for a specific container in a Deployment:
+kubectl get deploy <deploy-name> -o jsonpath="{.spec.template.spec.containers[?(@.name=='<container-name>')].image}"
+
+# Rerun a Completed Pod (apply won't restart it)
+# - 'kubectl apply' shows "configured" but a Completed pod won't run again.
+# - Recreate it:
+#   kubectl delete pod <pod-name>; kubectl apply -f <pod-yaml>
+# - Or force replace:
+#   kubectl replace --force -f <pod-yaml>
+
+# What can you change in a running Pod?
+# - Allowed (mutable):
+#   * metadata.labels / metadata.annotations (use kubectl label/annotate)
+#   * container image (spec.containers[*].image) via kubectl set image (triggers restart)
+#   * add ephemeral containers for debugging (kubectl debug ... --image=...)
+# - Not allowed (immutable; recreate the Pod):
+#   * containers list, names, ports, env, args/command, volumeMounts, resources
+#   * volumes, initContainers, serviceAccountName, nodeName, affinity/tolerations
+#   * restartPolicy and most of spec fields
+# Tip: If a controller manages the Pod (Deployment/ReplicaSet), update the controller's pod template instead.
+
+# 8) Debug and diagnostics
+# check cluster events (sorted by time)
+kubectl get events --sort-by=.lastTimestamp
+# ephemeral debug container (if enabled)
+kubectl debug pod/<pod-name> -it --image=busybox --target=<container-name>
+# run a temporary busybox pod for testing
+kubectl run tmp --image=busybox --restart=Never --command -- sh -c "sleep 3600"
+# resource usage (requires metrics-server)
+kubectl top pod
+
+# 9) Cleanup
+# delete a specific pod
+kubectl delete pod webapp
+# delete using YAML file
+kubectl delete -f pod-definition.yml
+# delete by label selector
+kubectl delete pod -l app=nginx
+# delete all pods in current namespace
+kubectl delete pods --all
+# force delete a stuck pod (use with caution)
+kubectl delete pod <pod-name> --grace-period=0 --force
+# delete multiple pods
+kubectl delete pods my-redis mynginx mynginx redis
+
+# 10) Built-in docs for reference
+# explain the Pod resource
+kubectl explain pod
+# explain container fields within Pod spec
+kubectl explain pod.spec.containers
+
+# 11) Common flags and outputs (quick reference)
+# --image: set container image when creating a Pod imperatively
+kubectl run demo --image=nginx:alpine
+
+# -o/--output: choose output format
+# YAML output for a single pod
+kubectl get pod <pod-name> -o yaml
+# JSON output for all pods
+kubectl get pods -o json
+# Names only (useful for scripts)
+kubectl get pods -o name
+# Wide output (extra columns like IP, NODE)
+kubectl get pods -o wide
+# Custom columns
+kubectl get pods -o custom-columns=NAME:.metadata.name,IP:.status.podIP,NODE:.spec.nodeName
+# JSONPath example (print pod IP)
+kubectl get pod <pod-name> -o jsonpath='{.status.podIP}'
+
+# --all-namespaces / -A: list across all namespaces
+kubectl get pods --all-namespaces
+kubectl get pods -A
+
+# -n/--namespace: target a specific namespace
+kubectl get pods -n kube-system
+
+# --dry-run=client: preview without creating; often paired with -o yaml
+kubectl run api --image=nginx --dry-run=client -o yaml
+
+# -l/--selector: filter by label selector
+kubectl get pods -l app=nginx
+
+# --field-selector: filter by fields (phase, nodeName, etc.)
+kubectl get pods --field-selector status.phase=Running
+
+# --watch/-w: stream changes
+kubectl get pods -w
+
+# --sort-by: sort server-side by JSON path
+kubectl get pods --sort-by=.metadata.creationTimestamp
+
+# Logs flags commonly used with pods
+# -c: container name, --previous: last terminated container, time/tail/timestamps
+kubectl logs <pod-name> -c <container-name>
+kubectl logs <pod-name> --previous
+kubectl logs <pod-name> --since=10m --tail=200 --timestamps
+
+# Exec flags
+# -i (stdin), -t (tty)
+kubectl exec -it <pod-name> -- sh
+
+# Utilities
+# check kubectl client version
+kubectl version --client

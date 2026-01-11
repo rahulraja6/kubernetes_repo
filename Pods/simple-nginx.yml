@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: my-app  #madatory field
+  labels:
+    app: nginx
+spec:
+   containers:
+    - name: nginx-container
+      image: nginx
+~                  

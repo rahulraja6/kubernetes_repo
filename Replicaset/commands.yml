@@ -1,0 +1,117 @@
+###########################################################
+# ReplicaSet Practice: Step-by-step order of execution
+###########################################################
+
+# 1) Create or generate ReplicaSet manifests
+# Note: modern 'kubectl run' creates a Pod, not a ReplicaSet.
+# Preferred: use a Deployment for rolling updates; it manages a ReplicaSet.
+# Create a Deployment (auto-creates a ReplicaSet):
+kubectl create deployment my-rs --image=nginx --replicas=3
+
+# Create a ReplicaSet from a YAML file
+kubectl create -f replicaset-definition.yml
+# Apply (create or update declaratively)
+kubectl apply -f replicaset-definition.yml
+
+# 2) Observe and scale
+# List ReplicaSets in current namespace
+kubectl get rs
+# List with details
+kubectl get rs -o wide
+# List across all namespaces
+kubectl get rs -A
+# Watch changes
+kubectl get rs -w
+# Scale a ReplicaSet (creates/deletes Pods to match desired replicas)
+kubectl scale rs/my-replicaset --replicas=5
+# See Pods managed by the ReplicaSet (by label selector)
+kubectl get pods -l app=nginx -o wide
+# Delete a Pod; the ReplicaSet will recreate it
+kubectl delete pod <one-rs-pod-name>
+
+# 3) Inspect details
+# Describe a ReplicaSet
+kubectl describe rs my-replicaset
+# Show desired/current/ready counts (JSONPath)
+kubectl get rs my-replicaset -o jsonpath='{.spec.replicas} {.status.replicas} {.status.readyReplicas}{"\n"}'
+# List ReplicaSets with counts (custom-columns)
+kubectl get rs -o custom-columns=NAME:.metadata.name,DESIRED:.spec.replicas,CURRENT:.status.replicas,READY:.status.readyReplicas
+# Show selector and template labels
+kubectl get rs my-replicaset -o jsonpath='{.spec.selector.matchLabels}{"\n"}{.spec.template.metadata.labels}{"\n"}'
+# Get container names in the template (needed for set image)
+kubectl get rs my-replicaset -o jsonpath='{.spec.template.spec.containers[*].name}{"\n"}'
+
+# 4) Update configuration (caveats)
+# Edit a ReplicaSet (selector is immutable; template updates do not roll out automatically)
+kubectl edit rs my-replicaset
+# Scale via command (do not use --replicas with edit)
+kubectl scale rs my-replicaset --replicas=2
+# Apply changes from file
+kubectl apply -f replicaset-definition.yml
+# Replace (update entire resource definition from file)
+kubectl replace -f replicaset-definition.yml
+# Replace with force (delete and recreate)
+kubectl replace -f replicaset-definition.yml --force
+# Update image on the ReplicaSet's Pod template
+kubectl set image rs/my-replicaset nginx=nginx:1.25.4
+# For changes to take effect on existing Pods, delete them; the RS will recreate with the new template
+kubectl delete pods -l app=nginx
+# Alternative to recreate: scale down to 0, then back up
+kubectl scale rs/my-replicaset --replicas=0
+kubectl scale rs/my-replicaset --replicas=4
+
+# Notes:
+# - Prefer Deployments for rolling updates and history/undo; ReplicaSet is a lower-level primitive.
+# - spec.selector is immutable after creation; ensure it matches template.metadata.labels.
+# - ReplicaSet can adopt matching Pods without a controllerRef; mismatched labels -> 0 managed Pods.
+# - No imperative generator for ReplicaSet: 'kubectl create rs <name> --image=... --replicas=...' is not supported.
+#   Use a Deployment (which creates a ReplicaSet) or apply a ReplicaSet manifest (kubectl apply -f ...).
+
+# 5) Troubleshooting
+# Events and details
+kubectl get events --sort-by=.lastTimestamp
+kubectl describe rs my-replicaset
+# Describe Pods managed by RS
+kubectl describe pods -l app=nginx
+# Common issues: selector mismatch, image pull errors, resource constraints.
+# Investigate ImagePullBackOff on a specific Pod
+kubectl describe pod <pod-name>
+kubectl logs <pod-name>
+# Fix a bad image (example: wrong busybox tag), then recreate Pods
+kubectl set image rs/my-replicaset <container-name>=busybox:1.36
+kubectl delete pods -l app=nginx
+# Or scale to 0 and back up after fixing image
+kubectl scale rs/my-replicaset --replicas=0
+kubectl scale rs/my-replicaset --replicas=4
+
+# Apply warning about missing last-applied annotation
+# If you see: "missing the kubectl.kubernetes.io/last-applied-configuration annotation"
+# Set it once so future 'apply' diffs are clean:
+kubectl apply set-last-applied -f replicaset.yml
+
+# 6) Cleanup
+# Delete a specific ReplicaSet (and its Pods)
+kubectl delete rs my-replicaset
+# Or orphan Pods (leave Pods running)
+kubectl delete rs my-replicaset --cascade=orphan
+# Delete by file
+kubectl delete -f replicaset-definition.yml
+# Delete all ReplicaSets in current namespace
+kubectl delete rs --all
+
+# 7) Built-in docs for reference
+kubectl explain replicaset
+kubectl explain rs.spec.selector
+kubectl explain rs.spec.template
+
+# 8) Common flags and outputs (quick reference)
+# -n/--namespace: target a specific namespace
+kubectl get rs -n kube-system
+# -A/--all-namespaces: list across all namespaces
+kubectl get rs -A
+# -o/--output formats
+kubectl get rs -o wide
+kubectl get rs -o yaml
+kubectl get rs -o custom-columns=NAME:.metadata.name,DESIRED:.spec.replicas,READY:.status.readyReplicas
+# Label selector to view related Pods
+kubectl get pods -l app=nginx

@@ -1,0 +1,5 @@
+# Display cluster endpoint and services information
+kubectl cluster-info
+
+# Dump all cluster diagnostic information for debugging
+kubectl cluster-info dump

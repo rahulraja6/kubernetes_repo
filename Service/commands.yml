@@ -1,0 +1,210 @@
+###########################################################
+# Service Practice: Step-by-step order of execution
+###########################################################
+
+# 1) Create / generate Service manifests
+# Expose an existing Deployment as ClusterIP (default type)
+kubectl create deployment web --image=nginx:1.25-alpine
+kubectl expose deployment web --port=80 --target-port=80 --name=web-svc
+# Quick one-liner: create a Pod AND a ClusterIP Service (legacy convenience)
+kubectl run nginx --image=nginx:1.25-alpine --port=80 --expose
+# Notes:
+# - Creates a Pod named 'nginx' and a Service also named 'nginx' selecting label run=nginx (or app=nginx depending on kubectl version).
+# - Only suitable for quick tests (produces an unmanaged Pod, not a Deployment). For real apps use Deployment + expose.
+# - To see the Service: kubectl get svc nginx
+# - To generate YAML instead: first dry-run Pod, then 'kubectl expose pod'. '--expose --dry-run=client -o yaml' only outputs the Pod manifest.
+
+# Dry-run YAML (without creating) for a Pod
+kubectl expose pod redis --port=6379 --name=redis-svc --dry-run=client -o yaml
+# Dry-run YAML for a NodePort service
+kubectl expose deployment web --type=NodePort --port=80 --target-port=80 --name=web-nodeport --dry-run=client -o yaml
+# Save to file
+kubectl expose deployment web --port=80 --target-port=80 --name=web-svc --dry-run=client -o yaml > web-svc.yml
+# Apply from file
+kubectl apply -f web-svc.yml
+
+# 2) Service types quick overview
+# ClusterIP (default): internal-only stable virtual IP
+# NodePort: allocates a port on each Node (default range 30000-32767)
+# LoadBalancer: external LB (cloud provider integration) + clusterIP + nodePort
+# Headless (clusterIP: None): no virtual IP; returns Pod IPs directly (DNS A/SRV)
+# ExternalName: CNAME to external DNS name (no selector, no endpoints)
+
+# 3) Inspect Services
+kubectl get svc
+kubectl get svc -o wide
+kubectl describe svc web-svc
+# Filter by label
+kubectl get svc -l app=web
+# Single service YAML/JSON
+kubectl get svc web-svc -o yaml
+kubectl get svc web-svc -o json
+# Custom columns (Name/Type/IP/Ports/Selector)
+kubectl get svc -o custom-columns=NAME:.metadata.name,TYPE:.spec.type,CLUSTER-IP:.spec.clusterIP,PORTS:.spec.ports[*].port,SELECTOR:.spec.selector
+# JSONPath: list name:port pairs
+kubectl get svc -o jsonpath='{range .items[*]}{.metadata.name}{": "}{.spec.ports[*].port}{"\n"}{end}'
+
+# 4) Endpoints & selectors
+# Show Endpoints objects (IPs backing a Service)
+kubectl get endpoints
+kubectl describe endpoints web-svc
+# JSONPath: Pod IPs for a service
+kubectl get endpoints web-svc -o jsonpath='{range .subsets[*].addresses[*]}{.ip}{"\n"}{end}'
+# If endpoints are empty: likely label mismatch or pods not Ready
+kubectl get pods -l app=web -o wide
+# Compare service selector vs pod labels
+kubectl get svc web-svc -o jsonpath='{.spec.selector}'
+
+# 5) NodePort specifics
+# Create NodePort (random port assigned)
+kubectl expose deployment web --type=NodePort --port=80 --target-port=80 --name=web-nodeport
+# Get assigned nodePort
+kubectl get svc web-nodeport -o jsonpath='{.spec.ports[0].nodePort}'; echo
+# Specify a fixed nodePort (must be within cluster config range)
+# ---
+# apiVersion: v1
+# kind: Service
+# metadata:
+#   name: web-nodeport-fixed
+# spec:
+#   type: NodePort
+#   selector:
+#     app: web
+#   ports:
+#     - port: 80
+#       targetPort: 80
+#       nodePort: 32080
+# ---
+# Apply and verify
+kubectl apply -f web-nodeport-fixed.yml
+
+# 6) LoadBalancer (cloud environments)
+# Imperative example (creates clusterIP + nodePort + LB)
+kubectl expose deployment web --type=LoadBalancer --port=80 --target-port=80 --name=web-lb
+# Watch external IP allocation (may stay <pending> locally)
+kubectl get svc web-lb -w
+
+# 7) Headless Service
+# Purpose: direct Pod IP discovery (stateful apps, custom client side load-balancing)
+# ---
+# apiVersion: v1
+# kind: Service
+# metadata:
+#   name: web-headless
+# spec:
+#   clusterIP: None
+#   selector:
+#     app: web
+#   ports:
+#     - port: 80
+#       targetPort: 80
+# ---
+kubectl apply -f web-headless.yml
+# DNS will return multiple A records (each Pod IP). For SRV (with named ports) add 'name:' to port.
+
+# 8) ExternalName Service
+# ---
+# apiVersion: v1
+# kind: Service
+# metadata:
+#   name: external-db
+# spec:
+#   type: ExternalName
+#   externalName: mydb.example.com
+# ---
+# Resolves to CNAME mydb.example.com (no endpoints, no selector)
+kubectl apply -f external-db.yml
+
+# 9) Port field meanings
+# spec.ports[*].port        => Service port (cluster stable port; what clients use inside cluster)
+# spec.ports[*].targetPort  => Container port (inside Pod). Can be number or named port.
+# spec.ports[*].nodePort    => Node's port (NodePort & LoadBalancer types only)
+# spec.ports[*].name        => Name required if multiple ports (enables named targetPort resolution & SRV records)
+# Example with multiple ports + named ports:
+# ---
+# apiVersion: v1
+# kind: Service
+# metadata:
+#   name: web-multi
+# spec:
+#   selector:
+#     app: web
+#   ports:
+#     - name: http
+#       port: 80
+#       targetPort: 8080
+#     - name: metrics
+#       port: 9100
+#       targetPort: metrics
+# ---
+
+# 10) Updating a Service
+# Change labels in selector (will update endpoints)
+kubectl edit svc web-svc
+# Or patch (merge):
+kubectl patch svc web-svc -p '{"spec":{"selector":{"app":"web"}}}'
+# ClusterIP is immutable (except via recreate). To change selector drastically, apply new service then delete old.
+# Preserve client disruption: create new service first, update clients, then remove old.
+
+# 11) Environment variables (legacy discovery)
+# Pods get env vars like WEB_SVC_SERVICE_HOST/PORT only for services existing at Pod start in SAME namespace.
+# Cross-namespace: MUST use DNS (service.namespace).
+
+# 12) DNS forms
+# Same namespace: web-svc
+# Different namespace: web-svc.<namespace>
+# FQDN: web-svc.<namespace>.svc.cluster.local
+# Headless + StatefulSet example host: <podname>.<service>.<namespace>.svc.cluster.local
+
+# 13) Debugging common issues
+# A) No endpoints
+kubectl describe svc web-svc | grep Endpoints
+kubectl get pods -l app=web -o wide
+kubectl get endpoints web-svc -o yaml
+# Fix: ensure pod labels match service selector
+# B) Wrong targetPort (mismatch between container and service)
+kubectl describe svc web-svc | grep TargetPort
+# C) LoadBalancer pending
+kubectl get svc web-lb -o wide
+# (Cloud) Check cloud controller manager logs or ensure cluster supports LB
+# D) NodePort access test (pick a node IP and nodePort)
+# Quick test (HTTP):
+# curl http://<nodeIP>:<nodePort>/
+# E) Connectivity from inside cluster
+kubectl run curl --image=curlimages/curl:8.6.0 --rm -it --restart=Never --command -- sh -c "curl -s -o /dev/null -w '%{http_code}\n' http://web-svc:80"
+
+# 14) Traffic policy & session affinity
+# SessionAffinity: ClientIP (default None)
+kubectl patch svc web-svc -p '{"spec":{"sessionAffinity":"ClientIP"}}'
+# Topology aware routing (v1.27+): spec.internalTrafficPolicy=Local
+kubectl patch svc web-svc -p '{"spec":{"internalTrafficPolicy":"Local"}}'
+# ExternalTrafficPolicy=Local preserves client source IP (NodePort/LoadBalancer)
+kubectl patch svc web-lb -p '{"spec":{"externalTrafficPolicy":"Local"}}'
+
+# 15) Port-forward vs Service routing
+# Port-forward (debug only; not production traffic path)
+kubectl port-forward svc/web-svc 8080:80
+# Direct Pod (bypasses Service load balancing) – for debug
+kubectl port-forward pod/$(kubectl get pods -l app=web -o jsonpath='{.items[0].metadata.name}') 8081:80
+
+# 16) Cleanup
+kubectl delete svc web-svc web-nodeport web-nodeport-fixed web-lb web-headless web-multi external-db --ignore-not-found
+kubectl delete deployment web --ignore-not-found
+
+# 17) Quick reference (cheat sheet)
+kubectl get svc -o wide
+kubectl describe svc web-svc
+kubectl get endpoints web-svc
+kubectl expose deployment web --port=80 --target-port=8080 --name=web-svc
+kubectl expose deployment web --type=NodePort --port=80 --name=web-nodeport
+kubectl expose deployment web --type=LoadBalancer --port=80 --name=web-lb
+kubectl get svc web-nodeport -o jsonpath='{.spec.ports[0].nodePort}'
+kubectl patch svc web-svc -p '{"spec":{"sessionAffinity":"ClientIP"}}'
+kubectl delete svc web-svc
+
+# Notes:
+# - Prefer stable named ports in Deployments for easier Service targetPort references.
+# - Avoid editing Service selectors in-place on critical workloads; create new Service for zero-downtime cutover.
+# - ClusterIP changes only by recreating the Service; plan dependencies accordingly.
+# - Headless Services enable direct Pod DNS records; use when clients handle load balancing.
+# - NodePort exposure is basic; use Ingress/LoadBalancer for production HTTP(S) routing.
